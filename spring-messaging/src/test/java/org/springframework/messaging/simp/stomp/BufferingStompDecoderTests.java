@@ -21,7 +21,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import org.springframework.messaging.Message;
 
@@ -206,6 +208,39 @@ class BufferingStompDecoderTests {
 		String payload = "SEND\na:alpha\\\n\nMessage body\0";
 		assertThatExceptionOfType(StompConversionException.class).isThrownBy(() ->
 				stompDecoder.decode(toByteBuffer(payload)));
+	}
+
+	@Test
+	void emptyChunksAreIgnored() {
+		BufferingStompDecoder stompDecoder = new BufferingStompDecoder(STOMP_DECODER, 128);
+
+		assertThat(stompDecoder.decode(toByteBuffer("SEND\ncontent-length:40\n\naaaaa"))).isEmpty();
+		for (int i = 0; i < 100; i++) {
+			assertThat(stompDecoder.decode(toByteBuffer(""))).isEmpty();
+		}
+
+		assertThat(stompDecoder).extracting("chunks", InstanceOfAssertFactories.COLLECTION).hasSize(1);
+	}
+
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void manySmallChunksWithContentLength() {
+		int contentLength = 60 * 1024;
+		BufferingStompDecoder stompDecoder = new BufferingStompDecoder(STOMP_DECODER, 64 * 1024);
+		String headers = "SEND\ncontent-length:" + contentLength + "\n\n";
+
+		assertThat(stompDecoder.decode(toByteBuffer(headers))).isEmpty();
+		assertThat(stompDecoder.getExpectedContentLength()).isEqualTo(contentLength);
+		for (int i = 0; i < contentLength; i++) {
+			assertThat(stompDecoder.decode(toByteBuffer("a"))).isEmpty();
+		}
+		assertThat(stompDecoder.getBufferSize()).isEqualTo(headers.length() + contentLength);
+
+		List<Message<byte[]>> messages = stompDecoder.decode(toByteBuffer("\0"));
+		assertThat(messages).hasSize(1);
+		assertThat(messages.get(0).getPayload()).hasSize(contentLength);
+		assertThat(stompDecoder.getBufferSize()).isEqualTo(0);
+		assertThat(stompDecoder.getExpectedContentLength()).isNull();
 	}
 
 	private ByteBuffer toByteBuffer(String chunk) {
